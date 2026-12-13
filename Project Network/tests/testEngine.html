@@ -1,0 +1,625 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>NetSim engine tests</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='%230ea5e9'/%3E%3C/svg%3E">
+<style>body{background:#020617;color:#cbd5e1;font:13px Consolas,monospace;padding:12px}.pass{color:#34d399}.fail{color:#f43f5e}</style></head>
+<body><h3 id="sum">running…</h3><pre id="out"></pre>
+<script src="../js/ipUtils.js"></script>
+<script src="../js/i18n.js"></script>
+<script src="../js/networkModel.js"></script>
+<script src="../js/packetEngine.js"></script>
+<script src="../js/faultScenarios.js"></script>
+<script src="../js/beginnerLessons.js"></script>
+<script src="../js/cli/ciscoCli.js"></script>
+<script src="../js/cli/windowsCli.js"></script>
+<script src="../js/cli/linuxCli.js"></script>
+<script src="../js/icons.js"></script>
+<script src="../js/components/ptServerGui.js"></script>
+<script src="../js/components/desktopPanel.js"></script>
+<script src="../js/components/physicalPanel.js"></script>
+<script src="../js/components/ciscoConfigGui.js"></script>
+<script src="../js/components/autoConfigWizard.js"></script>
+<script>
+(function () {
+  const NS = window.NetSim, M = NS.networkModel, E = NS.packetEngine, F = NS.faultScenarios;
+  let pass = 0, total = 0; const log = [];
+  function ok(cond, name, extra) { total++; if (cond) { pass++; log.push('<span class="pass">PASS</span> ' + name); } else log.push('<span class="fail">FAIL</span> ' + name + (extra ? '  → ' + extra : '')); }
+  const T = (st, s, p, d) => E.simulateTraffic(st, { srcId: s, protocol: p, dstIp: d });
+  const SRV = '192.168.50.10';
+  function cisco(st, id, cmds, strict) {
+    const s = NS.ciscoCli.create(id), last = [];
+    cmds.forEach((c) => { const r = NS.ciscoCli.execute(st, s, c, { strict: strict !== false }); last.push(r.lines.map((l) => l.text).join('\n')); });
+    return last;
+  }
+  function win(st, id, cmds) { const s = NS.windowsCli.create(id); return cmds.map((c) => NS.windowsCli.execute(st, s, c).lines.map((l) => l.text).join('\n')); }
+  function lin(st, cmds) { const s = NS.linuxCli.create('linux-server'); return cmds.map((c) => NS.linuxCli.execute(st, s, c).lines.map((l) => l.text).join('\n')); }
+  try {
+    /* baseline */
+    let st = M.createBaselineState();
+    const links = M.evaluateAllLinks(st);
+    ok(Object.values(links).every((l) => l.status === 'up') && Object.keys(links).length === 7, 'baseline: 7 links all up');
+    [['pc-1', 'ICMP', '192.168.10.50'], ['pc-1', 'ICMP', '192.168.20.10'], ['pc-1', 'ICMP', SRV], ['pc-1', 'HTTP', SRV], ['pc-1', 'SQL', SRV], ['laptop-wifi', 'ICMP', SRV], ['laptop-wifi', 'HTTP', SRV], ['laptop-wifi', 'SQL', SRV], ['pc-2', 'ICMP', SRV], ['pc-2', 'ICMP', '192.168.10.10'], ['linux-server', 'ICMP', '192.168.10.10'], ['core-router', 'ICMP', SRV]]
+      .forEach((a) => { const r = T(st, a[0], a[1], a[2]); ok(r.success, 'baseline ' + a.join(' '), r.dropReason); });
+    let d = E.simulateTraffic(st, { srcId: 'laptop-wifi', protocol: 'DHCP' });
+    ok(d.success && d.dhcpOffer.ip === '192.168.10.50', 'baseline DHCP Discover from Laptop-WiFi offered 192.168.10.50', d.dropReason);
+    ok(E.simulateTracert(st, 'pc-1', SRV).rows.length === 2, 'baseline tracert has 2 hops');
+
+    /* strict syntax */
+    st = M.createBaselineState();
+    ['en', 'conf t', 'enable'].slice(0, 1).forEach(() => {});
+    let o = cisco(st, 'switch-1', ['en', 'enable', 'conf t', 'configure terminal', 'int gi0/1', 'interface gi0/1', 'interface GigabitEthernet0/1', 'sw m t', 'switchport mode trunk', 'no sh', 'end', 'sh run', 'show running-config']);
+    ok(/EXAM STRICT/.test(o[0]), 'strict: "en" rejected');
+    ok(!/EXAM STRICT/.test(o[1]), 'strict: "enable" accepted');
+    ok(/EXAM STRICT/.test(o[2]) && /configure terminal/.test(o[2]), 'strict: "conf t" rejected with full cmd');
+    ok(/EXAM STRICT/.test(o[4]) && /interface GigabitEthernet0\/1/.test(o[4]), 'strict: "int gi0/1" rejected');
+    ok(/EXAM STRICT/.test(o[5]) && /interface GigabitEthernet0\/1/.test(o[5]), 'strict: "interface gi0/1" rejected (abbrev iface)');
+    ok(/EXAM STRICT/.test(o[7]), 'strict: "sw m t" rejected');
+    ok(!/EXAM STRICT|%/.test(o[8]), 'strict: full "switchport mode trunk" accepted', o[8]);
+    ok(/EXAM STRICT/.test(o[9]) && /no shutdown/.test(o[9]), 'strict: "no sh" rejected');
+        ok(/EXAM STRICT/.test(o[11]), 'strict: "sh run" rejected');
+    ok(/hostname Switch-1/.test(o[12]), 'strict: full show running-config works');
+    st = M.createBaselineState();
+    o = cisco(st, 'switch-1', ['en', 'conf t', 'int g0/1', 'sw m a', 'end', 'sh run'], false);
+    ok(o.every((t) => !/EXAM STRICT|% Invalid/.test(t)), 'non-strict: abbreviations accepted', o.join('|'));
+    ok(st.devices['switch-1'].interfaces['GigabitEthernet0/1'].vlanMode === 'access', 'non-strict abbreviation mutated state');
+
+    /* scenarios */
+    const exp = { 'l1-shutdown': ['core-router', 1], 'l2-trunk': ['switch-1', 2], 'l3-gateway': ['pc-1', 3], 'l3-rogue-dhcp': ['wireless-router-2', 3], 'l4-firewall': ['linux-server', 4], 'l2-mac-filter': ['wireless-router-2', 2] };
+    function startFault(id) { const s = M.createBaselineState(); F.inject(s, id); return s; }
+    function check(id, s) {
+      const sc = F.byId(id), t = sc.defaultTest;
+      const r = E.simulateTraffic(s, { srcId: t.srcId, protocol: t.protocol, dstIp: t.dstIp });
+      ok(!r.success && r.failedDeviceId === exp[id][0] && r.failedLayer === exp[id][1], id + ': breaks at ' + exp[id][0] + ' L' + exp[id][1], r.success ? 'traffic succeeded' : r.failedDeviceId + ' L' + r.failedLayer + ' ' + r.dropReason);
+      ok(r.dropHopIndex >= 0 && r.hops[r.dropHopIndex].deviceId === exp[id][0], id + ': drop hop is on failing device');
+      ok(!sc.verify(s).ok, id + ': verify() false while broken');
+    }
+    function fixed(id, s) { const v = F.byId(id).verify(s); ok(v.ok, id + ': verify() true after fix', v.message); }
+
+    let s = startFault('l1-shutdown'); check('l1-shutdown', s);
+    ok(M.evaluateAllLinks(s).L6.status === 'down', 'l1: link LED red');
+    ok(/administratively down/.test(cisco(s, 'core-router', ['enable', 'show ip interface brief'])[1]), 'l1: show ip interface brief reveals admin down');
+    cisco(s, 'core-router', ['enable', 'configure terminal', 'interface FastEthernet0/1', 'no shutdown', 'end']); fixed('l1-shutdown', s);
+
+    s = startFault('l2-trunk'); check('l2-trunk', s);
+    ok(M.evaluateAllLinks(s).L2.status === 'warning', 'l2: trunk link LED amber');
+    ok(T(s, 'pc-1', 'ICMP', '192.168.10.50').failedDeviceId === 'switch-1', 'l2: pc1→laptop dies at switch-1');
+    cisco(s, 'switch-1', ['enable', 'configure terminal', 'interface GigabitEthernet0/1', 'switchport mode trunk', 'end']); fixed('l2-trunk', s);
+    // variant: allowed vlan list excludes 10
+    s = M.createBaselineState(); cisco(s, 'switch-1', ['enable', 'configure terminal', 'interface GigabitEthernet0/1', 'switchport trunk allowed vlan 20']);
+    let r = T(s, 'pc-1', 'ICMP', SRV); ok(!r.success && r.failedDeviceId === 'switch-1' && r.failedLayer === 2, 'l2 variant: allowed vlan excludes 10 → switch-1 L2');
+    cisco(s, 'switch-1', ['enable', 'configure terminal', 'interface GigabitEthernet0/1', 'switchport trunk allowed vlan add 10']); ok(T(s, 'pc-1', 'ICMP', SRV).success, 'l2 variant: allowed vlan add 10 fixes');
+
+    s = startFault('l3-gateway'); check('l3-gateway', s);
+    ok(T(s, 'pc-1', 'ICMP', '192.168.10.50').success, 'l3: local LAN ping still works');
+    win(s, 'pc-1', ['netsh interface ip set address "Ethernet0" static 192.168.10.10 255.255.255.0 192.168.10.1']); fixed('l3-gateway', s);
+    s = startFault('l3-gateway'); // wrong mask variant via netsh
+    win(s, 'pc-1', ['netsh interface ip set address name="Ethernet0" static 192.168.10.10 255.255.255.0 192.168.10.1']); fixed('l3-gateway', s);
+
+    s = startFault('l3-rogue-dhcp'); check('l3-rogue-dhcp', s);
+    ok(M.evaluateAllLinks(s).L4.status === 'warning', 'dhcp: uplink LED amber');
+    d = E.simulateTraffic(s, { srcId: 'laptop-wifi', protocol: 'DHCP' });
+    ok(!d.success && d.failedDeviceId === 'wireless-router-2' && d.failedLayer === 3 && d.dhcpOffer.rogue, 'dhcp: Discover answered by rogue wireless-router-2');
+    ok(/192\.168\.1\.1/.test(win(s, 'laptop-wifi', ['ipconfig /all'])[0]), 'dhcp: ipconfig /all shows rogue server');
+    const wr = s.devices['wireless-router-2']; wr.dhcpEnabled = false;
+    let v = F.byId('l3-rogue-dhcp').verify(s); ok(!v.ok && v.partial, 'dhcp: partial progress after disabling DHCP', v.message);
+    win(s, 'laptop-wifi', ['ipconfig /release', 'ipconfig /renew']); fixed('l3-rogue-dhcp', s);
+    ok(s.devices['laptop-wifi'].interfaces['Wi-Fi0'].ip === '192.168.10.50', 'dhcp: laptop re-leased 192.168.10.50');
+
+    s = startFault('l4-firewall'); check('l4-firewall', s);
+    ok(T(s, 'pc-1', 'ICMP', SRV).success, 'l4: ping still succeeds');
+    ok(!T(s, 'pc-1', 'HTTP', SRV).success, 'l4: HTTP blocked');
+    ok(/Anywhere|ALLOW/.test(lin(s, ['sudo ufw status'])[0]) && !/1521/.test(lin(s, ['sudo ufw status'])[0]), 'l4: ufw status lacks 1521');
+    lin(s, ['sudo ufw allow 80/tcp']); v = F.byId('l4-firewall').verify(s); ok(!v.ok && v.partial, 'l4: partial after only 80', v.message);
+    lin(s, ['sudo ufw allow 1521/tcp']); fixed('l4-firewall', s);
+    ok(/active \(running\)/.test(lin(s, ['systemctl status oracle-listener'])[0]), 'l4: oracle listener running');
+
+    s = startFault('l2-mac-filter'); check('l2-mac-filter', s);
+    ok(M.evaluateAllLinks(s).L7.status === 'down', 'mac: wireless LED red');
+    ok(/disconnected/.test(win(s, 'laptop-wifi', ['netsh wlan show interfaces'])[0]), 'mac: netsh shows disconnected');
+    s.devices['wireless-router-2'].macFilterList.push('00:1a:2b:30:00:99'); fixed('l2-mac-filter', s);
+    ok(M.evaluateAllLinks(s).L7.status === 'up', 'mac: LED green after fix');
+    s = startFault('l2-mac-filter'); s.devices['wireless-router-2'].macFilterMode = 'prevent'; s.devices['wireless-router-2'].macFilterList = ['AA:BB:CC:11:22:33']; fixed('l2-mac-filter', s);
+
+    /* misc cli */
+    s = M.createBaselineState();
+    ok(/Reply from 192\.168\.50\.10/.test(win(s, 'pc-1', ['ping 192.168.50.10'])[0]), 'win ping output');
+    ok(/Request timed out|unreachable/.test((F.inject(s, 'l1-shutdown'), win(s, 'pc-1', ['ping 192.168.50.10'])[0])), 'win ping failure output');
+    ok(/arp|Internet Address/i.test(win(M.createBaselineState(), 'pc-1', ['arp -a'])[0]), 'arp -a');
+    ok(/Tracing route/.test(win(M.createBaselineState(), 'pc-1', ['tracert 192.168.50.10'])[0]), 'tracert');
+    ok(/ss|LISTEN/.test(lin(M.createBaselineState(), ['ss -tulpn'])[0]), 'ss -tulpn');
+    ok(/vlan|VLAN/.test(cisco(M.createBaselineState(), 'switch-1', ['enable', 'show vlan brief'])[1]), 'show vlan brief');
+    ok(/trunking/.test(cisco(M.createBaselineState(), 'switch-1', ['enable', 'show interface trunk'])[1]), 'show interface trunk');
+    ok(/Reply|!!!!!/.test(cisco(M.createBaselineState(), 'core-router', ['enable', 'ping 192.168.50.10'])[1]) , 'core ping');
+
+    /* packet tracer builder + static route + export/import + lao i18n */
+    s = M.createBaselineState();
+    const npc = M.createDevice(s, 'pc', 140, 40);
+    ok(npc && s.devices[npc.id], 'builder: created dynamic PC');
+    const c1 = M.autoConnect(s, npc.id, 'switch-1');
+    ok(c1.ok && c1.link.cableType === 'straight', 'builder: autoConnect PC to Switch-1', c1.error);
+    ok(T(s, npc.id, 'ICMP', SRV).success, 'builder: dynamic PC pings Linux Server end-to-end');
+
+    const nlap = M.createDevice(s, 'laptop', 140, 390);
+    const c2 = M.autoConnect(s, nlap.id, 'wireless-router-2');
+    ok(c2.ok && c2.link.wireless, 'builder: autoConnect Laptop wirelessly to AP', c2.error);
+    ok(E.simulateTraffic(s, { srcId: nlap.id, protocol: 'DHCP' }).success, 'builder: dynamic Laptop DHCP succeeds');
+
+    M.removeLink(s, c1.link.id);
+    ok(!T(s, npc.id, 'ICMP', SRV).success, 'builder: removing link breaks dynamic PC ping');
+    const c3 = M.autoConnect(s, npc.id, 'switch-1');
+    ok(c3.ok && T(s, npc.id, 'ICMP', SRV).success, 'builder: re-connecting restores ping');
+
+    // multi-router static route
+    let bs = M.createBlankState();
+    const bpc = M.createDevice(bs, 'pc', 100, 100), r1 = M.createDevice(bs, 'router', 300, 100), r2 = M.createDevice(bs, 'router', 500, 100), bsrv = M.createDevice(bs, 'server', 700, 100);
+    bpc.interfaces.Ethernet0.ip = '10.0.1.10'; bpc.interfaces.Ethernet0.mask = '255.255.255.0'; bpc.interfaces.Ethernet0.gateway = '10.0.1.1';
+    bsrv.interfaces.eth0.ip = '10.0.3.10'; bsrv.interfaces.eth0.mask = '255.255.255.0'; bsrv.interfaces.eth0.gateway = '10.0.3.1';
+    M.addLink(bs, bpc.id, 'Ethernet0', r1.id, 'FastEthernet0/0', 'crossover');
+    M.addLink(bs, r1.id, 'FastEthernet0/1', r2.id, 'FastEthernet0/0', 'crossover');
+    M.addLink(bs, r2.id, 'FastEthernet0/1', bsrv.id, 'eth0', 'crossover');
+    cisco(bs, r1.id, ['enable', 'configure terminal', 'interface FastEthernet0/0', 'ip address 10.0.1.1 255.255.255.0', 'interface FastEthernet0/1', 'ip address 10.0.2.1 255.255.255.252', 'exit', 'ip route 10.0.3.0 255.255.255.0 10.0.2.2']);
+    cisco(bs, r2.id, ['enable', 'configure terminal', 'interface FastEthernet0/0', 'ip address 10.0.2.2 255.255.255.252', 'interface FastEthernet0/1', 'ip address 10.0.3.1 255.255.255.0', 'exit', 'ip route 10.0.1.0 255.255.255.0 10.0.2.1']);
+    ok(T(bs, bpc.id, 'ICMP', '10.0.3.10').success, 'builder: static routing across two routers succeeds');
+
+    M.addNote(s, 200, 150, 'VLAN 10 Lab');
+    const imp = M.importState(M.exportState(s));
+    ok(imp.notes.length === 1 && imp.devices[npc.id], 'builder: JSON export/import round-trip works');
+
+    NS.i18n.setLang('lo');
+    ok(document.documentElement.lang === 'lo', 'i18n: switches html lang to lo');
+    ok(F.scenarios.every((sc) => { const stx = NS.i18n.scenarioText(sc); return stx.title && stx.ticketTitle && stx.hints.length === 3 && stx.summary.rootCause; }), 'i18n: all 6 scenarios have complete Lao translations');
+    NS.i18n.setLang('en');
+
+    /* new CLI upgrades & Auto-Config Wizard tests */
+    s = M.createBaselineState();
+    const swSes = NS.ciscoCli.create('switch-1');
+    ['enable', 'configure terminal', 'vlan 30'].forEach((c) => NS.ciscoCli.execute(s, swSes, c, { strict: true }));
+    ok(NS.ciscoCli.prompt(s, swSes) === 'Switch-1(config-vlan)#', 'cisco: vlan 30 enters config-vlan mode');
+    NS.ciscoCli.execute(s, swSes, 'name Sales', { strict: true });
+    ok(s.devices['switch-1'].vlans[30] === 'Sales', 'cisco: name Sales updates VLAN 30');
+    NS.ciscoCli.execute(s, swSes, 'exit', { strict: true });
+    ok(NS.ciscoCli.prompt(s, swSes) === 'Switch-1(config)#', 'cisco: exit from config-vlan returns to config');
+
+    const rtSes = NS.ciscoCli.create('core-router');
+    ['enable', 'configure terminal', 'interface FastEthernet0/0.30', 'encapsulation dot1Q 30', 'ip address 192.168.30.1 255.255.255.0', 'exit', 'ip dhcp pool VLAN30'].forEach((c) => NS.ciscoCli.execute(s, rtSes, c, { strict: true }));
+    ok(NS.ciscoCli.prompt(s, rtSes) === 'Core-Router(dhcp-config)#', 'cisco: ip dhcp pool enters dhcp-config mode');
+    ['network 192.168.30.0 255.255.255.0', 'default-router 192.168.30.1', 'dns-server 192.168.50.10', 'end'].forEach((c) => NS.ciscoCli.execute(s, rtSes, c, { strict: true }));
+    ok(s.devices['core-router'].dhcpPools.VLAN30 && s.devices['core-router'].dhcpPools.VLAN30.gateway === '192.168.30.1', 'cisco: ip dhcp pool saved network/gateway/dns');
+    // verify no ip address
+    ['configure terminal', 'interface FastEthernet0/0.30', 'no ip address', 'end'].forEach((c) => NS.ciscoCli.execute(s, rtSes, c, { strict: true }));
+    ok(s.devices['core-router'].interfaces['FastEthernet0/0.30'].ip === null, 'cisco: no ip address clears IP');
+
+    const wNet = win(s, 'laptop-wifi', ['netsh wlan show networks mode=ssid', 'netsh wlan show networks mode=bssid']);
+    ok(/Corp-Branch-WiFi/.test(wNet[0]) && /WPA2-Personal/.test(wNet[0]), 'win: netsh wlan show networks mode=ssid');
+    ok(/BSSID 1\s+:\s+00:1a:2b:aa:00:02/.test(wNet[1]), 'win: netsh wlan show networks mode=bssid');
+
+    // disconnected linux server ip addr + dynamic prompt
+    const ds = M.createBlankState();
+    const dSrv = M.createDevice(ds, 'server', 300, 200);
+    const lSes = NS.linuxCli.create(dSrv.id);
+    const lOut = NS.linuxCli.execute(ds, lSes, 'ip addr');
+    ok(NS.linuxCli.prompt(ds, lSes) === 'admin@' + dSrv.hostname + ':~$', 'linux: prompt uses device hostname');
+    ok(lOut.lines.some((l) => /state DOWN/.test(l.text)), 'linux: disconnected server ip addr shows DOWN without crashing');
+
+    // Auto-Config Wizard Recipe 1 (PC-1 -> VLAN 30 Sales + Router + Host)
+    s = M.createBaselineState();
+    const wiz = NS.autoConfigWizard.buildRecipe(s, 'vlan-host', { hostId: 'pc-1', vlanId: 30, vlanName: 'Sales', autoRouterAndHost: true });
+    ok(wiz.ok && wiz.steps.length > 10, 'wizard: builds VLAN 30 recipe steps');
+    NS.i18n.setLang('lo');
+    ok(wiz.steps.every((st) => NS.autoConfigWizard.explainStep(st).length > 5), 'wizard: all steps have Lao explanations');
+    NS.i18n.setLang('en');
+    NS.autoConfigWizard.executeStepsSync(s, wiz.steps);
+    ok(s.devices['switch-1'].vlans[30] === 'Sales' && s.devices['switch-1'].interfaces['FastEthernet0/1'].accessVlan === 30, 'wizard: Switch-1 VLAN 30 and port configured');
+    ok(s.devices['switch-1'].interfaces['GigabitEthernet0/1'].trunkAllowed.includes(30) && s.devices['switch-2'].interfaces['GigabitEthernet0/2'].trunkAllowed.includes(30), 'wizard: trunks updated for VLAN 30');
+    ok(s.devices['core-router'].interfaces['FastEthernet0/0.30'].ip === '192.168.30.1' && s.devices['pc-1'].interfaces.Ethernet0.ip === '192.168.30.10', 'wizard: router sub-if & PC-1 IP configured');
+    ok(T(s, 'pc-1', 'ICMP', SRV).success, 'wizard: PC-1 in VLAN 30 pings Linux-Web-DB-Server end-to-end');
+
+    // Wizard Recipes 2-6 build checks
+    ok(NS.autoConfigWizard.buildRecipe(s, 'trunk-link', { linkId: 'L2', allowedVlans: '10,20,30' }).ok, 'wizard: Recipe 2 trunk builds');
+    ok(NS.autoConfigWizard.buildRecipe(s, 'router-stick', { routerId: 'core-router', parentIf: 'FastEthernet0/0', vlanId: 40, ip: '192.168.40.1', mask: '255.255.255.0' }).ok, 'wizard: Recipe 3 router-stick builds');
+    ok(NS.autoConfigWizard.buildRecipe(s, 'router-dhcp', { routerId: 'core-router', poolName: 'VLAN40', network: '192.168.40.0', mask: '255.255.255.0', gateway: '192.168.40.1', dns: '192.168.50.10' }).ok, 'wizard: Recipe 4 dhcp builds');
+    ok(NS.autoConfigWizard.buildRecipe(s, 'static-route', { routerId: 'core-router', network: '10.0.3.0', mask: '255.255.255.0', nextHop: '192.168.50.10', bidirectional: false }).ok, 'wizard: Recipe 5 static-route builds');
+    ok(NS.autoConfigWizard.buildRecipe(s, 'linux-ufw', { serverId: 'linux-server', port: 8080 }).ok, 'wizard: Recipe 6 linux-ufw builds');
+
+    // Curriculum Lab 1: VTP Server <-> Client sync (Slide 3.3)
+    const vtpLab = M.createVtpPortSecLab();
+    const sw0 = Object.values(vtpLab.devices).find((d) => d.name === 'Switch0');
+    const sw1 = Object.values(vtpLab.devices).find((d) => d.name === 'Switch1');
+    const pc1v = Object.values(vtpLab.devices).find((d) => d.name === 'PC1');
+    const pc3v = Object.values(vtpLab.devices).find((d) => d.name === 'PC3');
+    cisco(vtpLab, sw0.id, ['enable', 'configure terminal', 'interface GigabitEthernet0/1', 'switchport mode trunk', 'end']);
+    cisco(vtpLab, sw1.id, ['enable', 'configure terminal', 'interface GigabitEthernet0/1', 'switchport mode trunk', 'end']);
+    const rVtp = NS.autoConfigWizard.buildRecipe(vtpLab, 'vtp-sync', { serverSwId: sw0.id, clientSwId: sw1.id, domain: 'VTPSIT', password: 'cisco', vlanId: 30, vlanName: 'IT' });
+    ok(rVtp.ok, 'wizard: Recipe 7 vtp-sync builds');
+    NS.autoConfigWizard.executeStepsSync(vtpLab, rVtp.steps);
+    ok(sw0.vtp.mode === 'server' && sw1.vtp.mode === 'client' && sw1.vlans[30] === 'IT', 'vtp: Client synced VLAN 30 IT from VTP Server over trunk');
+    const vtpShow = cisco(vtpLab, sw1.id, ['enable', 'show vtp status']).join('\n');
+    ok(/VTP Operating Mode\s*:\s*Client/.test(vtpShow) && /VTPSIT/.test(vtpShow), 'vtp: show vtp status reports Client mode and domain');
+
+    // Curriculum Lab 2: Port-Security sticky + violation shutdown & protect (Slide 3.4)
+    const rPs = NS.autoConfigWizard.buildRecipe(vtpLab, 'port-security', { switchId: sw0.id, port: 'FastEthernet0/1', maxMac: 1, violation: 'shutdown' });
+    ok(rPs.ok, 'wizard: Recipe 8 port-security builds');
+    NS.autoConfigWizard.executeStepsSync(vtpLab, rPs.steps);
+    ok(T(vtpLab, pc1v.id, 'ICMP', pc3v.interfaces.Ethernet0.ip).success, 'port-security: authorized PC1 pings PC3 and learns sticky MAC');
+    ok(sw0.interfaces['FastEthernet0/1'].portSecurity.macs.includes(pc1v.interfaces.Ethernet0.mac), 'port-security: sticky learned PC1 MAC');
+    const origMac = pc1v.interfaces.Ethernet0.mac;
+    pc1v.interfaces.Ethernet0.mac = '00:11:22:33:44:99';
+    const psDrop = T(vtpLab, pc1v.id, 'ICMP', pc3v.interfaces.Ethernet0.ip);
+    ok(!psDrop.success && psDrop.failedLayer === 2 && sw0.interfaces['FastEthernet0/1'].portSecurity.errDisabled === true, 'port-security: unauthorized MAC triggers err-disabled & L2 drop');
+    pc1v.interfaces.Ethernet0.mac = origMac;
+    cisco(vtpLab, sw0.id, ['enable', 'configure terminal', 'interface FastEthernet0/1', 'no shutdown', 'end']);
+    ok(!sw0.interfaces['FastEthernet0/1'].portSecurity.errDisabled && T(vtpLab, pc1v.id, 'ICMP', pc3v.interfaces.Ethernet0.ip).success, 'port-security: no shutdown recovers err-disabled port');
+    cisco(vtpLab, sw0.id, ['enable', 'configure terminal', 'interface FastEthernet0/1', 'switchport port-security violation protect', 'end']);
+    pc1v.interfaces.Ethernet0.mac = '00:11:22:33:44:AA';
+    const protDrop = T(vtpLab, pc1v.id, 'ICMP', pc3v.interfaces.Ethernet0.ip);
+    ok(!protDrop.success && protDrop.failedLayer === 2 && !sw0.interfaces['FastEthernet0/1'].portSecurity.errDisabled, 'port-security: violation protect drops frame without err-disabled');
+    const psShow = cisco(vtpLab, sw0.id, ['enable', 'show port-security']).join('\n');
+    ok(/Fa0\/1/.test(psShow) && /Protect/.test(psShow), 'port-security: show port-security displays active ports');
+
+    // Curriculum Lab 3: Router Dual-LAN Gateway (Slide 4.1)
+    const gwLab = M.createRouterGatewayLab();
+    const r0 = Object.values(gwLab.devices).find((d) => d.name === 'Router0');
+    const pc0g = Object.values(gwLab.devices).find((d) => d.name === 'PC0');
+    const pc1g = Object.values(gwLab.devices).find((d) => d.name === 'PC1');
+    const rGw = NS.autoConfigWizard.buildRecipe(gwLab, 'router-gateway', { routerId: r0.id, ifA: 'FastEthernet0/0', ipA: '192.168.10.1', maskA: '255.255.255.0', ifB: 'FastEthernet0/1', ipB: '192.168.20.1', maskB: '255.255.255.0' });
+    ok(rGw.ok, 'wizard: Recipe 9 router-gateway builds');
+    NS.autoConfigWizard.executeStepsSync(gwLab, rGw.steps);
+    ok(T(gwLab, pc0g.id, 'ICMP', pc1g.interfaces.Ethernet0.ip).success, 'router-gateway: PC0 pings PC1 across Router0');
+
+    // Curriculum Lab 4: Multilayer L3 Switch Inter-VLAN Routing (Slide 4.2)
+    const l3Lab = M.createL3SwitchLab();
+    const l3Sw = Object.values(l3Lab.devices).find((d) => d.type === 'cisco-l3switch');
+    const pc1l3 = Object.values(l3Lab.devices).find((d) => d.name === 'PC1');
+    const pc2l3 = Object.values(l3Lab.devices).find((d) => d.name === 'PC2');
+    const rL3 = NS.autoConfigWizard.buildRecipe(l3Lab, 'l3switch-intervlan', { l3Id: l3Sw.id, vlanA: 10, ipA: '192.168.10.1', vlanB: 20, ipB: '192.168.20.1', mask: '255.255.255.0', trunkIf: 'FastEthernet0/3' });
+    ok(rL3.ok, 'wizard: Recipe 10 l3switch-intervlan builds');
+    NS.autoConfigWizard.executeStepsSync(l3Lab, rL3.steps);
+    ok(l3Sw.ipRouting && l3Sw.interfaces['Vlan10'].ip === '192.168.10.1' && l3Sw.interfaces['Vlan20'].ip === '192.168.20.1', 'l3switch: ip routing and SVI Vlan10/Vlan20 configured');
+    ok(T(l3Lab, pc1l3.id, 'ICMP', pc2l3.interfaces.Ethernet0.ip).success, 'l3switch: PC1 (VLAN 10) pings PC2 (VLAN 20) via Multilayer Switch SVIs');
+
+    // Wizard Lao explanations & Cisco Config GUI Copy CLI filter check
+    NS.i18n.setLang('lo');
+    ok(rVtp.steps.every((st) => NS.autoConfigWizard.explainStep(st).length > 5) && rL3.steps.every((st) => NS.autoConfigWizard.explainStep(st).length > 5), 'wizard: Recipes 7-10 have Lao explanations');
+    NS.i18n.setLang('en');
+    const cleanCli = NS.ciscoConfigGui.extractCleanCli([
+      'Switch-1(config)# vlan 30',
+      'Switch-1(config-vlan)# name Sales',
+      '%SYS-5-CONFIG_I: Configured from console',
+      'Enter configuration commands, one per line.',
+      'Switch-1# end'
+    ]);
+    ok(cleanCli.length === 3 && cleanCli[0] === 'vlan 30' && cleanCli[1] === 'name Sales' && cleanCli[2] === 'end', 'ciscoConfigGui: extractCleanCli strips prompts cleanly');
+
+    // New Hardware 1: Cisco 2950-24 (24 FastEthernet ports + interface range)
+    const hwLab = M.createBaselineState();
+    const sw2950 = M.createDevice(hwLab, 'switch-2950', 400, 120);
+    const faPorts = Object.keys(sw2950.interfaces).filter((n) => n.startsWith('FastEthernet0/'));
+    ok(faPorts.length === 24 && !!sw2950.interfaces['FastEthernet0/24'], 'hw-2950: Switch 2950-24 has 24 FastEthernet ports');
+    cisco(hwLab, sw2950.id, ['enable', 'configure terminal', 'interface range FastEthernet0/1 - 12', 'switchport mode access', 'switchport access vlan 20', 'end']);
+    const allVlan20 = Array.from({ length: 12 }, (_, i) => sw2950.interfaces['FastEthernet0/' + (i + 1)].accessVlan === 20).every(Boolean);
+    ok(allVlan20 && sw2950.interfaces['FastEthernet0/13'].accessVlan === 1, 'ios: interface range FastEthernet0/1 - 12 configures ports 1-12 to VLAN 20');
+
+    // New Hardware 2: Cisco 1941 ISR (GigabitEthernet0/0, 0/1 + dot1Q sub-interface)
+    const r1941 = M.createDevice(hwLab, 'router-1941', 620, 120);
+    ok(!!r1941.interfaces['GigabitEthernet0/0'] && !!r1941.interfaces['GigabitEthernet0/1'], 'hw-1941: Router 1941 has GigabitEthernet0/0 and GigabitEthernet0/1');
+    cisco(hwLab, r1941.id, ['enable', 'configure terminal', 'interface GigabitEthernet0/0.10', 'encapsulation dot1Q 10', 'ip address 10.10.10.1 255.255.255.0', 'end']);
+    ok(r1941.interfaces['GigabitEthernet0/0.10'] && r1941.interfaces['GigabitEthernet0/0.10'].ip === '10.10.10.1', 'ios: Router 1941 accepts GigabitEthernet0/0.10 sub-interface');
+
+    // New Hardware 3: PT Server (HTTP + DNS A-Record + Windows nslookup)
+    const ptSrv = M.createDevice(hwLab, 'pt-server', 820, 320);
+    M.addLink(hwLab, 'core-router', 'FastEthernet0/2', ptSrv.id, 'FastEthernet0', 'crossover');
+    cisco(hwLab, 'core-router', ['enable', 'configure terminal', 'interface FastEthernet0/2', 'ip address 192.168.50.1 255.255.255.0', 'no shutdown', 'end']);
+    ptSrv.interfaces.FastEthernet0.ip = '192.168.50.25';
+    ptSrv.ptServices.dns.records.push({ name: 'app.lab.local', type: 'A', ip: '192.168.50.10' });
+    hwLab.devices['core-router'].interfaces['FastEthernet0/1'].ip = '192.168.60.1';
+    hwLab.devices['linux-server'].interfaces.eth0.ip = '192.168.60.10';
+    hwLab.devices['linux-server'].interfaces.eth0.gateway = '192.168.60.1';
+    hwLab.devices['pc-1'].interfaces.Ethernet0.dns = '192.168.50.25';
+    const wNs = NS.windowsCli.execute(hwLab, NS.windowsCli.create('pc-1'), 'nslookup app.lab.local');
+    ok(wNs.lines.some((l) => l.text.includes('192.168.50.10')), 'pt-server: Windows nslookup resolves app.lab.local via PT DNS Server');
+    ok(T(hwLab, 'pc-1', 'HTTP', '192.168.50.25').success, 'pt-server: PT Server HTTP port 80 responds');
+
+    // Real-World Auto-Config Recipes 11-16
+    s = M.createBaselineState();
+    const r11 = NS.autoConfigWizard.buildRecipe(s, 'port-range', { switchId: 'switch-1', rangeStr: 'FastEthernet0/1 - 4', vlanId: 20, desc: 'Staff-Ports' });
+    ok(r11.ok && r11.steps.length >= 6, 'wizard: Recipe 11 port-range builds');
+    NS.autoConfigWizard.executeStepsSync(s, r11.steps);
+    ok(s.devices['switch-1'].interfaces['FastEthernet0/4'].accessVlan === 20, 'wizard: Recipe 11 applies VLAN 20 to port range');
+
+    const r12 = NS.autoConfigWizard.buildRecipe(s, 'device-hardening', { deviceId: 'core-router', enableSecret: 'Sec2026', conPass: 'Con2026', vtyPass: 'Vty2026', motd: '# Keep Out #' });
+    ok(r12.ok, 'wizard: Recipe 12 device-hardening builds');
+    NS.autoConfigWizard.executeStepsSync(s, r12.steps);
+    ok(s.devices['core-router'].security.passwordEncryption === true && s.devices['core-router'].security.enableSecret === 'Sec2026', 'wizard: Recipe 12 hardens device security');
+
+    const r13 = NS.autoConfigWizard.buildRecipe(s, 'dhcp-relay', { routerId: 'core-router', exclStart: '192.168.10.1', exclEnd: '192.168.10.50', helperIf: 'FastEthernet0/0.10', helperIp: '192.168.50.25' });
+    ok(r13.ok, 'wizard: Recipe 13 dhcp-relay builds');
+    NS.autoConfigWizard.executeStepsSync(s, r13.steps);
+    ok(s.devices['core-router'].dhcpExcluded.length === 1 && s.devices['core-router'].interfaces['FastEthernet0/0.10'].helperAddress === '192.168.50.25', 'wizard: Recipe 13 configures DHCP excluded & ip helper-address');
+
+    const r14 = NS.autoConfigWizard.buildRecipe(s, 'ospf-routing', { routerId: 'core-router', pid: 1, rid: '1.1.1.1', net: '192.168.10.0', wild: '0.0.0.255', area: '0', passiveIf: 'FastEthernet0/1' });
+    ok(r14.ok, 'wizard: Recipe 14 ospf-routing builds');
+    NS.autoConfigWizard.executeStepsSync(s, r14.steps);
+    const ospfOut = cisco(s, 'core-router', ['enable', 'show ip protocols']).join('\n');
+    ok(s.devices['core-router'].ospf && /ospf 1/.test(ospfOut), 'wizard: Recipe 14 configures OSPF & show ip protocols');
+
+    s = M.createBaselineState();
+    const r15 = NS.autoConfigWizard.buildRecipe(s, 'extended-acl', { routerId: 'core-router', aclName: 'BLOCK_ORA', action: 'deny', proto: 'tcp', srcNet: 'any', dstNet: 'host 192.168.50.10', eqPort: '1521', ifName: 'FastEthernet0/1', dir: 'out' });
+    ok(r15.ok, 'wizard: Recipe 15 extended-acl builds');
+    NS.autoConfigWizard.executeStepsSync(s, r15.steps);
+    const aclSql = T(s, 'pc-1', 'SQL', SRV), aclHttp = T(s, 'pc-1', 'HTTP', SRV);
+    ok(!aclSql.success && aclSql.failedLayer === 4 && aclHttp.success, 'wizard: Recipe 15 Extended ACL blocks Oracle 1521 while permitting HTTP 80');
+
+    const r16 = NS.autoConfigWizard.buildRecipe(s, 'ssh-setup', { deviceId: 'core-router', domain: 'lab.local', user: 'admin', secret: 'Ssh2026!', modulus: 2048 });
+    ok(r16.ok, 'wizard: Recipe 16 ssh-setup builds');
+    NS.autoConfigWizard.executeStepsSync(s, r16.steps);
+    const sshOut = cisco(s, 'core-router', ['enable', 'show ip ssh']).join('\n');
+    ok(/SSH Enabled - version 2\.0/.test(sshOut) && /2048 bits/.test(sshOut), 'wizard: Recipe 16 enables SSH v2 with 2048-bit RSA keys');
+
+    // Verify all 16 recipes have valid EN & Lao explanations with zero missing keys
+    const allExpRecipes = [r11, r12, r13, r14, r15, r16];
+    ['en', 'lo'].forEach((lng) => {
+      NS.i18n.setLang(lng);
+      const okAll = allExpRecipes.every((rec) => rec.steps.every((st) => {
+        const txt = NS.autoConfigWizard.explainStep(st);
+        return txt && txt !== st.explainKey && txt.length > 5;
+      }));
+      ok(okAll, 'wizard: Recipes 11-16 have valid ' + lng + ' line-by-line explanations');
+    });
+    NS.i18n.setLang('en');
+
+    // Phase 1 Bug 1.2: Cable type enforcement (straight vs crossover + Wireless Router LAN port)
+    let cLab = M.createBlankState();
+    const cPc1 = M.createDevice(cLab, 'pc', 100, 100), cPc2 = M.createDevice(cLab, 'pc', 300, 100);
+    cPc1.interfaces.Ethernet0.ip = '10.1.1.1'; cPc2.interfaces.Ethernet0.ip = '10.1.1.2';
+    const badPcLink = M.addLink(cLab, cPc1.id, 'Ethernet0', cPc2.id, 'Ethernet0', 'straight');
+    ok(M.evaluateLinkStatus(cLab, badPcLink.link).status === 'down' && M.evaluateLinkStatus(cLab, badPcLink.link).cableMismatch, 'cable: PC-PC straight link evaluates DOWN');
+    const badPcPing = T(cLab, cPc1.id, 'ICMP', '10.1.1.2');
+    ok(!badPcPing.success && badPcPing.failedLayer === 1, 'cable: PC-PC straight ping fails at Layer 1');
+    M.removeLink(cLab, badPcLink.link.id);
+    const goodPcLink = M.addLink(cLab, cPc1.id, 'Ethernet0', cPc2.id, 'Ethernet0', 'crossover');
+    ok(M.evaluateLinkStatus(cLab, goodPcLink.link).status === 'up' && T(cLab, cPc1.id, 'ICMP', '10.1.1.2').success, 'cable: PC-PC crossover link is UP and ping succeeds');
+
+    let cLab2 = M.createBlankState();
+    const wAp = M.createDevice(cLab2, 'wireless-router', 200, 100), cSw = M.createDevice(cLab2, 'switch', 400, 100), cPc3 = M.createDevice(cLab2, 'pc', 100, 260);
+    const wrSwBad = M.addLink(cLab2, wAp.id, 'LAN1', cSw.id, 'FastEthernet0/1', 'straight');
+    ok(M.evaluateLinkStatus(cLab2, wrSwBad.link).status === 'down' && M.evaluateLinkStatus(cLab2, wrSwBad.link).expectedCable === 'crossover', 'cable: Wireless Router LAN1 to Switch straight evaluates DOWN');
+    M.removeLink(cLab2, wrSwBad.link.id);
+    const wrSwGood = M.addLink(cLab2, wAp.id, 'LAN1', cSw.id, 'FastEthernet0/1', 'crossover');
+    ok(M.evaluateLinkStatus(cLab2, wrSwGood.link).status !== 'down', 'cable: Wireless Router LAN1 to Switch crossover evaluates UP');
+    const wrPcGood = M.addLink(cLab2, wAp.id, 'LAN2', cPc3.id, 'Ethernet0', 'straight');
+    ok(M.evaluateLinkStatus(cLab2, wrPcGood.link).status === 'up', 'cable: Wireless Router LAN2 to PC straight evaluates UP');
+    const swSwBad = M.addLink(cLab2, cSw.id, 'GigabitEthernet0/1', M.createDevice(cLab2, 'switch', 600, 100).id, 'GigabitEthernet0/1', 'straight');
+    ok(M.evaluateLinkStatus(cLab2, swSwBad.link).status === 'down', 'cable: Switch-Switch straight evaluates DOWN');
+
+    // Phase 1 Bug 1.3: Duplicate IP detection in same broadcast domain / VLAN
+    let dLab = M.createBaselineState();
+    // Separate VLAN: PC-2 in VLAN 20 with same IP as PC-1 in VLAN 10 should NOT conflict
+    win(dLab, 'pc-2', ['netsh interface ip set address "Ethernet0" static 192.168.10.10 255.255.255.0 192.168.20.1']);
+    ok(M.findDuplicateIps(dLab, 'pc-2', 'Ethernet0', '192.168.10.10').length === 0, 'dup-ip: same IP in different VLANs does not collide');
+    // Same VLAN 10: move Switch-2 Fa0/2 to VLAN 10 -> now PC-1 and PC-2 share 192.168.10.10 in VLAN 10
+    cisco(dLab, 'switch-2', ['enable', 'configure terminal', 'interface FastEthernet0/2', 'switchport access vlan 10', 'end']);
+    ok(M.findDuplicateIps(dLab, 'pc-1', 'Ethernet0', '192.168.10.10').length === 1, 'dup-ip: detects duplicate IP inside same VLAN 10');
+    const dupWarnOut = win(dLab, 'pc-2', ['netsh interface ip set address "Ethernet0" static 192.168.10.10 255.255.255.0 192.168.10.1'])[0];
+    ok(/Warning|Duplicate|PC-1/i.test(dupWarnOut), 'dup-ip: netsh warns on duplicate IP in same VLAN');
+    const dupPing = T(dLab, 'laptop-wifi', 'ICMP', '192.168.10.10');
+    ok(!dupPing.success && dupPing.failedLayer === 3, 'dup-ip: 3rd host pinging duplicate IP fails at Layer 3');
+
+    // Phase 1 Bug 1.4: Localized Lao dropReason + Fix guidance
+    NS.i18n.setLang('lo');
+    const loShut = F.byId('l1-shutdown');
+    const loFaultSt = M.createBaselineState(); F.inject(loFaultSt, 'l1-shutdown');
+    const loRes1 = T(loFaultSt, loShut.defaultTest.srcId, loShut.defaultTest.protocol, loShut.defaultTest.dstIp);
+    const loResCable = T(cLab2, (cPc3.interfaces.Ethernet0.ip = '192.168.1.50', cPc3.id), 'ICMP', '192.168.1.1');
+    const loResDup = T(dLab, 'laptop-wifi', 'ICMP', '192.168.10.10');
+    ok(/[\u0E80-\u0EFF]/.test(loRes1.dropReason) && /ວິທີແກ້/.test(loRes1.dropReason), 'i18n-drop: l1-shutdown dropReason is Lao with fix guidance');
+    ok(/[\u0E80-\u0EFF]/.test(loResDup.dropReason) && /ວິທີແກ້/.test(loResDup.dropReason), 'i18n-drop: duplicate IP dropReason is Lao with fix guidance');
+    ok(/[\u0E80-\u0EFF]/.test(loFaultSt.devices['core-router'].interfaces['FastEthernet0/1'].name) === false && !/administratively down/.test(loRes1.dropReason), 'i18n-drop: no English fallback on l1-shutdown in Lao');
+    NS.i18n.setLang('en');
+
+    // Phase 2: Plain-language step-by-step stories (storyKey + dropKey in EN & Lao)
+    const stP2 = M.createBaselineState();
+    const localTrace = T(stP2, 'pc-1', 'ICMP', '192.168.10.50');
+    ok(localTrace.hops.some((h) => h.storyKey === 'storyHostLocal') && localTrace.hops.some((h) => h.storyKey === 'storySwitchFwd') && localTrace.hops.some((h) => h.storyKey === 'storyDeliverFwd') && localTrace.hops.some((h) => h.storyKey === 'storyDeliverRet'), 'phase2-story: same-subnet ping attaches host/switch/deliver storyKeys');
+
+    const crossTrace = T(stP2, 'pc-1', 'ICMP', SRV);
+    ok(crossTrace.hops.some((h) => h.storyKey === 'storyHostGateway') && crossTrace.hops.some((h) => h.storyKey === 'storyRoute') && crossTrace.hops.some((h) => h.storyKey === 'storyDeliverFwd'), 'phase2-story: cross-subnet ping attaches gateway & route storyKeys');
+
+    const dhcpTrace = E.simulateTraffic(stP2, { srcId: 'laptop-wifi', protocol: 'DHCP' });
+    ok(dhcpTrace.hops.some((h) => h.storyKey === 'storyDhcpDiscover') && dhcpTrace.hops.some((h) => h.storyKey === 'storyDhcpOffer') && dhcpTrace.hops.some((h) => h.storyKey === 'storyDhcpAccept'), 'phase2-story: DHCP Discover attaches discover/offer/accept storyKeys');
+
+    const dropTrace = T(loFaultSt, loShut.defaultTest.srcId, loShut.defaultTest.protocol, loShut.defaultTest.dstIp);
+    const dHop = dropTrace.hops[dropTrace.dropHopIndex];
+    ok(dHop && dHop.status === 'drop' && dHop.dropKey === 'dropEgressDownWithdrawn', 'phase2-story: drop hop carries dropKey & dropVars');
+
+    const storyKeysCheck = ['storyHostLocal', 'storyHostGateway', 'storyHostLoopback', 'storyRouterSource', 'storySwitchFwd', 'storyBridge', 'storyRogueDhcp', 'storyRoute', 'storyRouteStatic', 'storyDeliverFwd', 'storyDeliverRet', 'storyDhcpDiscover', 'storyDhcpOffer', 'storyDhcpAccept', 'storyDropAt'];
+    const varsSample = { dev: 'PC-1', dst: '192.168.50.10', gw: '192.168.10.1', proto: 'ICMP', outIf: 'Fa0/1', inPort: 'Fa0/1', outPort: 'Gi0/1', vlan: 10, ip: '192.168.10.50', nh: '10.0.0.2', layer: 2 };
+    NS.i18n.setLang('en');
+    ok(storyKeysCheck.every((k) => { const s = NS.i18n.t(k, varsSample); return s && s !== k && s.length > 8; }), 'phase2-story: all story* keys render cleanly in EN');
+    NS.i18n.setLang('lo');
+    ok(storyKeysCheck.every((k) => { const s = NS.i18n.t(k, varsSample); return s && s !== k && /[\u0E80-\u0EFF]/.test(s); }), 'phase2-story: all story* keys render with Lao script in LO');
+    NS.i18n.setLang('en');
+
+    // Phase 3: Beginner Build-From-Scratch Lessons (5 progressive lessons)
+    const B = NS.beginnerLessons;
+    ok(B && B.lessons.length === 5 && B.lessons.map((x) => x.id).join(',') === 'b1-cable,b2-ip,b3-ping,b4-switch,b5-gateway', 'phase3: 5 beginner lessons defined in exact curriculum order');
+    ['en', 'lo'].forEach((lng) => {
+      NS.i18n.setLang(lng);
+      const allLoc = B.lessons.every((ls) => {
+        const tx = NS.i18n.lessonText(ls);
+        return tx && tx.title && tx.ticketTitle && tx.ticketDescription && tx.hints.length === 3 && tx.summary && tx.summary.learned && tx.summary.takeaway;
+      });
+      ok(allLoc, 'phase3-i18n: all 5 beginner lessons have complete ' + lng + ' text & 3 hints');
+    });
+    NS.i18n.setLang('en');
+
+    // Lesson 1: Cable (PC-1 <-> PC-2 requires crossover)
+    let b1 = B.byId('b1-cable').setup();
+    ok(!B.verify(b1).ok, 'lesson1: initial setup is incomplete');
+    const b1Str = M.addLink(b1, 'pc-1', 'Ethernet0', 'pc-2', 'Ethernet0', 'straight');
+    const b1StrV = B.verify(b1);
+    ok(!b1StrV.ok && b1StrV.partial, 'lesson1: straight cable gives partial warning (wrong cable)', b1StrV.message);
+    M.removeLink(b1, b1Str.link.id);
+    M.addLink(b1, 'pc-1', 'Ethernet0', 'pc-2', 'Ethernet0', 'crossover');
+    ok(B.verify(b1).ok, 'lesson1: crossover cable passes verification');
+
+    // Lesson 2: IP addressing in same subnet
+    let b2 = B.byId('b2-ip').setup();
+    ok(!B.verify(b2).ok, 'lesson2: initial blank IPs fail verification');
+    b2.devices['pc-1'].interfaces.Ethernet0.ip = '192.168.5.10';
+    ok(!B.verify(b2).ok && B.verify(b2).partial, 'lesson2: only 1 PC configured reports partial progress');
+    b2.devices['pc-2'].interfaces.Ethernet0.ip = '192.168.5.10';
+    ok(!B.verify(b2).ok && B.verify(b2).partial, 'lesson2: duplicate IP on both PCs fails with partial warning');
+    b2.devices['pc-2'].interfaces.Ethernet0.ip = '192.168.99.20';
+    ok(!B.verify(b2).ok && B.verify(b2).partial, 'lesson2: different subnet fails with partial warning');
+    b2.devices['pc-2'].interfaces.Ethernet0.ip = '192.168.5.20';
+    ok(B.verify(b2).ok, 'lesson2: matching subnet non-duplicate IPs pass verification');
+
+    // Lesson 3: Ping verification
+    let b3 = B.byId('b3-ping').setup();
+    ok(!B.verify(b3).ok, 'lesson3: verify() false before user triggers Ping');
+    const b3Ping = T(b3, 'pc-1', 'ICMP', '192.168.10.20');
+    ok(b3Ping.success && B.verify(b3, { lastResult: b3Ping }).ok, 'lesson3: verify() passes after successful ICMP Ping');
+
+    // Lesson 4: Switch 3-PC LAN (straight cables)
+    let b4 = B.byId('b4-switch').setup();
+    ok(!B.verify(b4).ok, 'lesson4: initial disconnected 3-PC Switch lab is incomplete');
+    const b4l1 = M.addLink(b4, 'pc-1', 'Ethernet0', 'switch-1', 'FastEthernet0/1', 'straight');
+    ok(!B.verify(b4).ok && B.verify(b4).partial, 'lesson4: 1/3 PC connected shows partial progress');
+    const b4l2Bad = M.addLink(b4, 'pc-2', 'Ethernet0', 'switch-1', 'FastEthernet0/2', 'crossover');
+    ok(!B.verify(b4).ok && B.verify(b4).partial, 'lesson4: crossover cable PC->Switch flagged as wrong cable');
+    M.removeLink(b4, b4l2Bad.link.id);
+    M.addLink(b4, 'pc-2', 'Ethernet0', 'switch-1', 'FastEthernet0/2', 'straight');
+    M.addLink(b4, 'pc-3', 'Ethernet0', 'switch-1', 'FastEthernet0/3', 'straight');
+    ok(b4l1.ok && B.verify(b4).ok, 'lesson4: all 3 PCs connected with straight cables pass verification');
+
+    // Lesson 5: Default Gateway across Router
+    let b5 = B.byId('b5-gateway').setup();
+    ok(!B.verify(b5).ok, 'lesson5: missing gateways fails verification');
+    b5.devices['pc-1'].interfaces.Ethernet0.gateway = '192.168.10.1';
+    ok(!B.verify(b5).ok && B.verify(b5).partial, 'lesson5: only PC-1 gateway shows partial progress');
+    b5.devices['pc-2'].interfaces.Ethernet0.gateway = '192.168.20.1';
+    ok(B.verify(b5).ok, 'lesson5: both gateways configured passes end-to-end verification');
+
+    // Phase 4: Beginner Mode i18n keys & icons
+    const modeKeys = ['modeBeginner', 'modeFull', 'modeToFullTitle', 'modeToBeginnerTitle', 'modeBeginnerBanner', 'modeFullBanner', 'btnSwitchFull', 'btnSwitchBeginner', 'toastModeBeginner', 'toastModeFull'];
+    NS.i18n.setLang('en');
+    ok(modeKeys.every((k) => { const v = NS.i18n.t(k); return v && v !== k && v.length > 4; }), 'phase4: all Beginner Mode i18n keys exist in EN');
+    NS.i18n.setLang('lo');
+    ok(modeKeys.every((k) => { const v = NS.i18n.t(k); return v && v !== k && /[\u0E80-\u0EFF]/.test(v); }), 'phase4: all Beginner Mode i18n keys render Lao script in LO');
+    NS.i18n.setLang('en');
+    ok(NS.icons.svg('book', 14).includes('<path') && NS.icons.svg('sliders', 14).includes('<line'), 'phase4: book and sliders SVG icons render properly');
+
+    // Desktop Apps & Server-PT Full Services Tests
+    let ptSt = M.createBaselineState();
+    const pt = M.createDevice(ptSt, 'pt-server', 820, 420);
+    M.addLink(ptSt, 'core-router', 'FastEthernet0/2', pt.id, 'FastEthernet0', 'crossover');
+    cisco(ptSt, 'core-router', ['enable', 'configure terminal', 'interface FastEthernet0/2', 'ip address 192.168.50.1 255.255.255.0', 'no shutdown', 'end']);
+    pt.interfaces.FastEthernet0.ip = '192.168.50.25';
+    ptSt.devices['pc-1'].interfaces.Ethernet0.dns = '192.168.50.25';
+    const ptPs = M.ensurePtServices(pt);
+    ptPs.dns.records = [
+      { name: 'www.cisco.local', type: 'A', ip: '192.168.50.25' },
+      { name: 'portal.cisco.local', type: 'CNAME', ip: 'www.cisco.local', target: 'www.cisco.local' }
+    ];
+    ptPs.http.files['index.html'] = '<h1>Custom Index Page</h1>';
+
+    // 1. Web Browser (DNS + CNAME + HTTP/HTTPS File Manager)
+    const wb1 = NS.desktopPanel.fetchWebPage(ptSt, 'pc-1', 'http://www.cisco.local/index.html');
+    ok(wb1.ok && wb1.status === 200 && wb1.html.includes('Custom Index Page'), 'desktop-browser: fetches Server-PT index.html via DNS + HTTP 80', wb1.error);
+    const wbCname = NS.desktopPanel.fetchWebPage(ptSt, 'pc-1', 'https://portal.cisco.local/helloworld.html');
+    ok(wbCname.ok && wbCname.html.includes('Hello World'), 'desktop-browser: CNAME + HTTPS 443 serves helloworld.html', wbCname.error);
+    ptPs.http.enabled = false;
+    const wbOff = NS.desktopPanel.fetchWebPage(ptSt, 'pc-1', 'http://192.168.50.25/index.html');
+    ok(!wbOff.ok && wbOff.result.failedLayer === 4, 'desktop-browser: disabling HTTP blocks TCP:80 at Layer 4');
+    ptPs.http.enabled = true;
+
+    // 2. Host IPv4 Firewall (Inbound / Outbound)
+    M.ensureHostExtras(ptSt.devices['pc-1']);
+    ptSt.devices['pc-1'].firewall = { enabled: true, rules: [{ dir: 'out', action: 'deny', proto: 'ICMP', remoteIp: 'any', port: '' }] };
+    const fwOutDrop = T(ptSt, 'pc-1', 'ICMP', SRV);
+    ok(!fwOutDrop.success && fwOutDrop.failedDeviceId === 'pc-1' && fwOutDrop.failedLayer === 4, 'desktop-fw: outbound ICMP deny blocks at source host Layer 4');
+    ptSt.devices['pc-1'].firewall.rules = [{ dir: 'in', action: 'deny', proto: 'ICMP', remoteIp: 'any', port: '' }];
+    const fwInDrop = T(ptSt, 'linux-server', 'ICMP', '192.168.10.10');
+    ok(!fwInDrop.success && fwInDrop.failedDeviceId === 'pc-1' && fwInDrop.failedLayer === 4, 'desktop-fw: inbound ICMP deny blocks at destination PC-1 Layer 4');
+    ptSt.devices['pc-1'].firewall.rules = [];
+    ok(T(ptSt, 'pc-1', 'ICMP', SRV).success, 'desktop-fw: removing firewall rules restores connectivity');
+
+    // 3. Multi-Pool DHCP via ip helper-address on Server-PT
+    ptPs.dhcp.enabled = true;
+    ptPs.dhcp.pools = [
+      { name: 'VLAN50', gateway: '192.168.50.1', dns: '192.168.50.25', startIp: '192.168.50.120', mask: '255.255.255.0', maxUsers: 50 },
+      { name: 'VLAN10', gateway: '192.168.10.1', dns: '192.168.50.25', startIp: '192.168.10.150', mask: '255.255.255.0', maxUsers: 50 }
+    ];
+    delete ptSt.devices['core-router'].dhcpPools[10];
+    cisco(ptSt, 'core-router', ['enable', 'configure terminal', 'interface FastEthernet0/0.10', 'ip helper-address 192.168.50.25', 'end']);
+    const mdhcp = E.simulateTraffic(ptSt, { srcId: 'laptop-wifi', protocol: 'DHCP' });
+    ok(mdhcp.success && mdhcp.dhcpOffer && mdhcp.dhcpOffer.ip === '192.168.10.150', 'server-dhcp: multi-pool DHCP relay picks matching VLAN 10 pool', mdhcp.dropReason);
+
+    // 4. Cisco SYSLOG + TFTP backup
+    cisco(ptSt, 'core-router', ['enable', 'configure terminal', 'logging host 192.168.50.25', 'interface FastEthernet0/2', 'no shutdown', 'end']);
+    ok(ptPs.syslog.logs.some((l) => l.host === 'Core-Router' && l.msg.includes('UPDOWN')), 'server-syslog: Core-Router interface event logged to Server-PT SYSLOG');
+    const tftpOut = cisco(ptSt, 'core-router', ['enable', 'copy running-config tftp://192.168.50.25/core-backup.cfg']);
+    ok(/\[OK/.test(tftpOut[1]) && ptPs.tftp.files['core-backup.cfg'] && ptPs.tftp.files['core-backup.cfg'].includes('logging host 192.168.50.25'), 'server-tftp: copy running-config tftp saves config to Server-PT TFTP');
+
+    // 5. Email (SMTP/POP3) + FTP upload + Cisco SSH
+    M.ensureHostExtras(ptSt.devices['pc-1']).mailConfig = { name: 'Admin', email: 'admin@lab.local', incoming: '192.168.50.25', outgoing: '192.168.50.25', user: 'admin', pass: 'cisco' };
+    M.ensureHostExtras(ptSt.devices['pc-2']).mailConfig = { name: 'Staff', email: 'staff@lab.local', incoming: '192.168.50.25', outgoing: '192.168.50.25', user: 'staff', pass: 'cisco' };
+    const emSend = NS.desktopPanel.sendMail(ptSt, 'pc-1', { to: 'staff@lab.local', subject: 'Quiz 1', body: 'NetSim ready' });
+    ok(emSend.ok, 'desktop-email: PC-1 sends email to staff@lab.local via SMTP 25', emSend.error);
+    const emRecv = NS.desktopPanel.receiveMail(ptSt, 'pc-2');
+    ok(emRecv.ok && emRecv.count === 1 && ptSt.devices['pc-2'].mailInbox[0].subject === 'Quiz 1', 'desktop-email: PC-2 receives message via POP3 110', emRecv.error);
+
+    ptSt.devices['pc-1'].files['upload.txt'] = 'Hello FTP server!';
+    const ftpRes = win(ptSt, 'pc-1', ['ftp 192.168.50.25 cisco cisco', 'put upload.txt', 'quit']);
+    ok(/226 Transfer complete/.test(ftpRes[1]) && ptPs.ftp.files['upload.txt'] === 'Hello FTP server!', 'desktop-ftp: PC-1 uploads file via FTP 21 to Server-PT');
+
+    cisco(ptSt, 'core-router', ['enable', 'configure terminal', 'ip domain-name lab.local', 'username netadmin privilege 15 secret Cisco2026', 'crypto key generate rsa modulus 1024', 'ip ssh version 2', 'line vty 0 4', 'transport input ssh', 'login local', 'end']);
+    const sshSes = NS.windowsCli.create('pc-1');
+    const sshConn = NS.windowsCli.execute(ptSt, sshSes, 'ssh netadmin@192.168.10.1');
+    const sshShow = NS.windowsCli.execute(ptSt, sshSes, 'show ip interface brief');
+    const sshClose = NS.windowsCli.execute(ptSt, sshSes, 'logout');
+    ok(sshConn.lines.some((l) => /Connected to Core-Router/.test(l.text)) && sshShow.lines.some((l) => /FastEthernet0\/0/.test(l.text)) && /closed/.test(sshClose.lines[0].text), 'desktop-ssh: PC-1 connects via SSH v2 to Core-Router and runs IOS show command');
+
+    // Phase 2 Hardware Physical & Config Upgrade Tests
+    // 1. Power Switch ON/OFF drops traffic at L1 and turns links down
+    let pwSt = M.createBaselineState();
+    pwSt.devices['core-router'].poweredOn = false;
+    const pwLinks = M.evaluateAllLinks(pwSt);
+    ok(pwLinks.L5.status === 'down' && pwLinks.L6.status === 'down' && pwLinks.L6.poweredOff, 'phys-power: powering OFF Core-Router marks connected links down');
+    const pwDrop = T(pwSt, 'pc-1', 'ICMP', SRV);
+    ok(!pwDrop.success && pwDrop.failedDeviceId === 'core-router' && pwDrop.failedLayer === 1, 'phys-power: packet drops at Layer 1 when Core-Router is OFF');
+    pwSt.devices['core-router'].poweredOn = true;
+    ok(T(pwSt, 'pc-1', 'ICMP', SRV).success, 'phys-power: turning Core-Router back ON restores connectivity');
+
+    // 2. Modular HWIC-2GE slot on Router 1941 (rejected when ON, succeeds when OFF)
+    let hwSt = M.createBlankState();
+    const hwR = M.createDevice(hwSt, 'router-1941', 400, 220);
+    const hwPc = M.createDevice(hwSt, 'pc', 700, 220);
+    hwPc.interfaces.Ethernet0.ip = '172.16.1.10'; hwPc.interfaces.Ethernet0.mask = '255.255.255.0'; hwPc.interfaces.Ethernet0.gateway = '172.16.1.1';
+    ok(!M.installRouterModule(hwSt, hwR.id, 0, 'HWIC-2GE').ok, 'phys-hwic: adding HWIC module while powered ON is rejected');
+    hwR.poweredOn = false;
+    const hwAdd = M.installRouterModule(hwSt, hwR.id, 0, 'HWIC-2GE');
+    ok(hwAdd.ok && hwAdd.ports.join(',') === 'GigabitEthernet0/2,GigabitEthernet0/3' && !!hwR.interfaces['GigabitEthernet0/2'], 'phys-hwic: HWIC-2GE on powered-OFF 1941 adds Gi0/2 & Gi0/3');
+    hwR.poweredOn = true;
+    M.addLink(hwSt, hwR.id, 'GigabitEthernet0/2', hwPc.id, 'Ethernet0', 'crossover');
+    cisco(hwSt, hwR.id, ['enable', 'configure terminal', 'interface GigabitEthernet0/2', 'ip address 172.16.1.1 255.255.255.0', 'no shutdown', 'end']);
+    ok(T(hwSt, hwPc.id, 'ICMP', '172.16.1.1').success, 'phys-hwic: installed Gi0/2 works in CLI, links, and Ping');
+    hwR.poweredOn = false;
+    ok(M.installRouterModule(hwSt, hwR.id, 0, 'cover').ok && !hwR.interfaces['GigabitEthernet0/2'], 'phys-hwic: Slot Cover removes HWIC-2GE ports when powered OFF');
+
+    // 3. Swappable Host NIC on PC
+    ok(!M.swapHostNic(hwSt, hwPc.id, 'wireless').ok, 'phys-nic: swapping NIC while powered ON is rejected');
+    hwPc.poweredOn = false;
+    const swNic = M.swapHostNic(hwSt, hwPc.id, 'wireless');
+    ok(swNic.ok && hwPc.wireless && hwPc.primary === 'Wi-Fi0' && hwPc.interfaces['Wi-Fi0'].ip === '172.16.1.10', 'phys-nic: swapping powered-OFF PC to WPC300N switches adapter to Wi-Fi0 with IP preserved');
+    M.swapHostNic(hwSt, hwPc.id, 'wired');
+    ok(!hwPc.wireless && hwPc.primary === 'Ethernet0', 'phys-nic: swapping back to wired restores Ethernet0');
+
+    // 4. Cisco NVRAM erase/reload commands
+    const nvOut = cisco(hwSt, hwR.id, ['enable', 'copy running-config startup-config', 'erase startup-config', 'reload']);
+    ok(!hwR.startupSaved && /Erasing the nvram/.test(nvOut[2]) && /reloaded/.test(nvOut[3]), 'cisco-nvram: copy, erase startup-config, and reload execute cleanly');
+  } catch (e) { ok(false, 'EXCEPTION ' + e.message, e.stack); }
+  document.getElementById('out').innerHTML = log.join('\n') + '\nNETSIM_TEST_END ' + pass + '/' + total;
+  console.log('NETSIM_TEST_BEGIN\n' + log.map((l) => l.replace(/<[^>]+>/g, '')).join('\n') + '\nNETSIM_TEST_END ' + pass + '/' + total);
+  document.getElementById('sum').textContent = 'RESULT ' + pass + '/' + total + (pass === total ? ' ALL PASS' : ' FAILURES');
+})();
+</script></body></html>

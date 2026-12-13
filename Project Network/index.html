@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Packet Flow &amp; Network Troubleshooting Workbench</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='%230ea5e9'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Lao:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand">
+      <div class="logo" id="brand-logo"></div>
+      <div class="brand-txt"><span id="brand-title">Packet Flow Workbench</span><small id="brand-sub">OSI Layers 1–7 · Cisco Packet Tracer Lab</small></div>
+    </div>
+    <span class="pill ok" id="status-pill">ALL SYSTEMS HEALTHY</span>
+    <span class="spacer"></span>
+    <select id="scenario-select" aria-label="Scenario"></select>
+    <button class="btn danger" id="btn-break"></button>
+    <button class="btn primary" id="btn-wizard"></button>
+    <button class="btn" id="btn-tools"></button>
+    <button class="btn icon-btn" id="btn-reset" title="Reset Network"></button>
+    <button class="btn sm" id="btn-mode"></button>
+    <button class="btn sm" id="btn-theme"></button>
+    <div class="lang-switch" role="group" aria-label="Language">
+      <button id="lang-en" data-lang="en">EN</button>
+      <button id="lang-lo" data-lang="lo">ລາວ</button>
+    </div>
+    <button class="btn icon-btn" id="btn-right-toggle" title="Toggle Inspector Panel"></button>
+  </header>
+
+  <div class="workbench" id="workbench">
+    <aside class="tool-rail" id="pt-rail" aria-label="Packet Tracer Tools"></aside>
+
+    <section class="center-stage">
+      <div id="topo-wrap">
+        <div id="topo-svg" style="position:absolute;inset:0"></div>
+
+        <div class="float-ticket" id="ticket-strip" style="display:none"></div>
+
+        <div class="float-zoom" id="zoom-bar">
+          <button class="btn sm icon-btn" id="z-out" title="Zoom Out"></button>
+          <span class="zoom-pct" id="z-pct">100%</span>
+          <button class="btn sm icon-btn" id="z-in" title="Zoom In"></button>
+          <button class="btn sm" id="z-fit"></button>
+        </div>
+
+        <div class="float-legend" id="topo-legend">
+          <span><i style="background:var(--ok)"></i><span id="leg-up">link up</span></span>
+          <span><i style="background:var(--warn)"></i><span id="leg-warn">warning</span></span>
+          <span><i style="background:var(--bad)"></i><span id="leg-down">down</span></span>
+          <span class="sep">|</span>
+          <span class="pt-status" id="pt-status"></span>
+        </div>
+
+        <div class="device-dock" id="pt-dock"></div>
+      </div>
+
+      <div class="h-resizer" id="osi-resizer" title="Drag to resize OSI Inspector"></div>
+      <section class="osi-drawer collapsed" id="osi-drawer">
+        <div id="insp-root"></div>
+      </section>
+    </section>
+
+    <div class="v-resizer" id="right-resizer" title="Drag to resize side panel"></div>
+    <aside class="right-pane" id="right-pane">
+      <div class="rp-head">
+        <div class="seg rp-tabs">
+          <button id="rp-tab-console" class="on"></button>
+          <button id="rp-tab-hints"></button>
+        </div>
+        <span class="pill" id="mastered">0 / 6</span>
+      </div>
+      <div class="rp-body">
+        <div id="term-root" class="rp-pane"></div>
+        <div id="scn-body" class="rp-pane body" style="display:none"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<div id="tools-modal-root"></div>
+<div id="wizard-modal-root"></div>
+<script src="js/ipUtils.js"></script>
+<script src="js/i18n.js"></script>
+<script src="js/networkModel.js"></script>
+<script src="js/packetEngine.js"></script>
+<script src="js/faultScenarios.js"></script>
+<script src="js/beginnerLessons.js"></script>
+<script src="js/cli/ciscoCli.js"></script>
+<script src="js/cli/windowsCli.js"></script>
+<script src="js/cli/linuxCli.js"></script>
+<script src="js/icons.js"></script>
+<script src="js/components/topologyCanvas.js"></script>
+<script src="js/components/packetInspector.js"></script>
+<script src="js/components/wirelessGuiModal.js"></script>
+<script src="js/components/ptServerGui.js"></script>
+<script src="js/components/desktopPanel.js"></script>
+<script src="js/components/physicalPanel.js"></script>
+<script src="js/components/ciscoConfigGui.js"></script>
+<script src="js/components/autoConfigWizard.js"></script>
+<script src="js/components/hintsPanel.js"></script>
+<script src="js/components/terminalPanel.js"></script>
+<script src="js/components/toolsModal.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

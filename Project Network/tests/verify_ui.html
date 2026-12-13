@@ -1,0 +1,191 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>NetSim Suite B — Layout, Margin & Overlap Audit</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='%230ea5e9'/%3E%3C/svg%3E">
+<style>
+  body { background:#0d1117; color:#e6edf3; font:13px/1.5 Consolas,monospace; padding:16px; }
+  .pass { color:#34d399; } .fail { color:#f43f5e; font-weight:700; }
+  table { border-collapse:collapse; margin:12px 0; width:100%; }
+  th, td { border:1px solid #30363d; padding:6px 8px; text-align:left; font-size:12px; }
+  th { background:#161b22; color:#38bdf8; }
+  #frames { position:fixed; left:-9999px; top:0; }
+</style>
+</head>
+<body>
+<h2 id="summary">Running Suite B Layout Audit...</h2>
+<div id="table-wrap"></div>
+<pre id="details"></pre>
+<div id="frames"></div>
+<script>
+(async function () {
+  const COMBOS = [
+    { name: '1366x768 en dark',  w: 1366, h: 768,  lang: 'en', theme: 'dark' },
+    { name: '1366x768 lo light', w: 1366, h: 768,  lang: 'lo', theme: 'light' },
+    { name: '1920x1080 en dark', w: 1920, h: 1080, lang: 'en', theme: 'dark' },
+    { name: '1024x768 lo dark',  w: 1024, h: 768,  lang: 'lo', theme: 'dark' },
+    { name: '390x844 en dark',   w: 390,  h: 844,  lang: 'en', theme: 'dark', mobile: true },
+    { name: '390x844 lo dark',   w: 390,  h: 844,  lang: 'lo', theme: 'dark', mobile: true }
+  ];
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const intersects = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+  const rows = [];
+  const logs = [];
+  let totalPass = 0, totalChecks = 0;
+
+  for (const c of COMBOS) {
+    const ifr = document.createElement('iframe');
+    ifr.style.cssText = 'border:0;width:' + c.w + 'px;height:' + c.h + 'px;display:block';
+    document.getElementById('frames').appendChild(ifr);
+
+    const pageErrors = [], consoleErrors = [];
+    await new Promise((resolve) => {
+      ifr.addEventListener('load', resolve, { once: true });
+      ifr.src = '../index.html?nosave=1&lang=' + c.lang + '&t=' + Date.now();
+    });
+    const win = ifr.contentWindow, doc = ifr.contentDocument;
+    win.addEventListener('error', (e) => pageErrors.push(e.message));
+    win.addEventListener('unhandledrejection', (e) => pageErrors.push(String(e.reason)));
+    const origErr = win.console.error.bind(win.console);
+    win.console.error = (...args) => { consoleErrors.push(args.join(' ')); origErr(...args); };
+
+    win.NetSim.i18n.setLang(c.lang);
+    doc.documentElement.setAttribute('data-theme', c.theme);
+    await wait(300);
+
+    // 1. Header clipping check
+    const headerItems = [...doc.querySelectorAll('header.top > button, header.top > select, header.top .lang-switch button, header.top #status-pill, header.top .brand')];
+    let maxRight = 0, clippedHeader = [];
+    headerItems.forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      if (r.right > maxRight) maxRight = r.right;
+      if (r.right > c.w + 1 || r.left < -1) clippedHeader.push((el.id || el.className) + ' right=' + r.right.toFixed(1));
+    });
+    const headerOk = clippedHeader.length === 0;
+
+    // 2. Labeled left tool rail
+    const railBtns = [...doc.querySelectorAll('#pt-rail button')];
+    let badRail = [];
+    railBtns.forEach((b) => {
+      const hasSvg = !!b.querySelector('svg');
+      const lbl = b.querySelector('.rail-lbl');
+      const txt = (lbl ? lbl.textContent : b.textContent).trim();
+      const overflow = lbl ? (lbl.scrollWidth > lbl.clientWidth + 2) : false;
+      if (!hasSvg || !txt || overflow) badRail.push((b.id || b.dataset.tool) + '(svg=' + hasSvg + ',txt="' + txt + '",ov=' + overflow + ')');
+    });
+    const railOk = railBtns.length >= 10 && badRail.length === 0;
+
+    // 3. Zero floating overlap (#topo-legend vs #pt-dock)
+    const legR = doc.getElementById('topo-legend').getBoundingClientRect();
+    const dockR = doc.getElementById('pt-dock').getBoundingClientRect();
+    const dockLegOverlap = intersects(legR, dockR);
+
+    // 4. Topology dominance
+    const topoR = doc.getElementById('topo-wrap').getBoundingClientRect();
+    const wPct = (topoR.width / c.w) * 100;
+    const hPct = (topoR.height / c.h) * 100;
+    const domOk = c.mobile ? (wPct >= 70 && hPct >= 55) : (wPct >= 50 && hPct >= 55);
+
+    // 5. Right panel collapse (both #right-pane and #right-resizer width === 0)
+    const startsOpen = doc.getElementById('right-pane').getBoundingClientRect().width > 0;
+    let rpColW = 0, rrColW = 0, rpOpenW = 0;
+    if (c.mobile) {
+      rpColW = doc.getElementById('right-pane').getBoundingClientRect().width;
+      rrColW = doc.getElementById('right-resizer').getBoundingClientRect().width;
+      doc.getElementById('btn-right-toggle').click();
+      await wait(50);
+      rpOpenW = doc.getElementById('right-pane').getBoundingClientRect().width;
+      doc.getElementById('btn-right-toggle').click();
+      await wait(50);
+    } else {
+      doc.getElementById('btn-right-toggle').click();
+      await wait(50);
+      rpColW = doc.getElementById('right-pane').getBoundingClientRect().width;
+      rrColW = doc.getElementById('right-resizer').getBoundingClientRect().width;
+      doc.getElementById('btn-right-toggle').click();
+      await wait(50);
+      rpOpenW = doc.getElementById('right-pane').getBoundingClientRect().width;
+    }
+    const collapseOk = (c.mobile ? !startsOpen : startsOpen) && rpColW === 0 && rrColW === 0 && rpOpenW >= 260;
+
+    // 6. Collapsed OSI drawer does not clip Send, Toggle, or custom IP input vertically
+    const dstSel = doc.getElementById('ti-dst');
+    if (dstSel) { dstSel.value = '__custom'; dstSel.dispatchEvent(new win.Event('change')); }
+    await wait(30);
+    const drawerR = doc.getElementById('osi-drawer').getBoundingClientRect();
+    const sendR = doc.getElementById('ti-send').getBoundingClientRect();
+    const togR = doc.getElementById('ti-toggle').getBoundingClientRect();
+    const custEl = doc.getElementById('ti-custom');
+    const custR = custEl ? custEl.getBoundingClientRect() : null;
+    const custOk = !custR || (custR.top >= drawerR.top - 1 && custR.bottom <= c.h + 1 && custR.height >= 20);
+    const osiClipOk = doc.getElementById('osi-drawer').classList.contains('collapsed') &&
+      sendR.top >= drawerR.top - 1 && sendR.bottom <= drawerR.bottom + 1 && sendR.height >= 20 &&
+      togR.top >= drawerR.top - 1 && togR.bottom <= drawerR.bottom + 1 && togR.height >= 20 && custOk;
+
+    // Extra 1366x768 check (Bug 1.5): brand-title & dock not clipped on standard/wide desktop
+    const brandEl = doc.getElementById('brand-title');
+    const dockEl = doc.getElementById('pt-dock');
+    const brandClipped = c.w >= 1280 && brandEl && (brandEl.scrollWidth > brandEl.clientWidth + 2);
+    const dockClipped = !c.mobile && dockEl && (dockEl.scrollWidth > dockEl.clientWidth + 2);
+
+    // 7. Narrow right panel forms (.gui & .cfg-wrap horizontal overflow check)
+    if (c.mobile) { doc.getElementById('btn-right-toggle').click(); await wait(40); }
+    win.NetSim.app.selectDevice('wireless-router-2');
+    await wait(40);
+    const wGui = doc.getElementById('wgui');
+    const wGuiOv = wGui ? (wGui.scrollWidth > wGui.clientWidth + 2) : true;
+    win.NetSim.app.selectDevice('switch-1');
+    await wait(40);
+    const cfgTab = doc.querySelector('#term-root .tab[data-tab="config"]');
+    if (cfgTab) cfgTab.click();
+    await wait(40);
+    const cfgGui = doc.querySelector('#term-root .cfg-gui');
+    const cfgOv = cfgGui ? (cfgGui.scrollWidth > cfgGui.clientWidth + 2) : true;
+    if (c.mobile) { doc.getElementById('btn-right-toggle').click(); await wait(40); }
+    const formsOk = !wGuiOv && !cfgOv && !brandClipped && !dockClipped;
+
+    const errsZero = pageErrors.length === 0 && consoleErrors.length === 0;
+    const checks = [
+      ['zeroErrors', errsZero, 'page=' + pageErrors.length + ' console=' + consoleErrors.length],
+      ['headerNoClip', headerOk, 'maxRight=' + maxRight.toFixed(1) + '/' + c.w + (clippedHeader.length ? ' [' + clippedHeader.join(',') + ']' : '')],
+      ['railLabeled', railOk, 'btns=' + railBtns.length + (badRail.length ? ' bad=' + badRail.join(',') : '')],
+      ['noDockLegendOverlap', !dockLegOverlap, 'legendB=' + legR.bottom.toFixed(0) + ' dockT=' + dockR.top.toFixed(0)],
+      ['topoDominance', domOk, 'W=' + wPct.toFixed(1) + '% H=' + hPct.toFixed(1) + '%'],
+      ['rightCollapse', collapseOk, 'paneCol=' + rpColW + ' resCol=' + rrColW + ' open=' + rpOpenW],
+      ['osiNoClip', osiClipOk, 'drawer=' + drawerR.height.toFixed(0) + ' sendH=' + sendR.height.toFixed(0) + ' custB=' + (custR ? custR.bottom.toFixed(0) : 0)],
+      ['formsNoOverflow', formsOk, 'wGuiOv=' + wGuiOv + ' cfgOv=' + cfgOv + ' brandClip=' + brandClipped + ' dockClip=' + dockClipped]
+    ];
+    checks.forEach(([k, ok, info]) => {
+      totalChecks++;
+      if (ok) totalPass++;
+      logs.push((ok ? 'PASS ' : 'FAIL ') + '[' + c.name + '] ' + k + ' (' + info + ')');
+    });
+
+    rows.push({
+      combo: c.name,
+      errs: pageErrors.length + consoleErrors.length,
+      header: headerOk ? 'OK (' + maxRight.toFixed(0) + '/' + c.w + ')' : 'CLIP (' + clippedHeader.join(', ') + ')',
+      rail: railOk ? 'OK (' + railBtns.length + ')' : 'FAIL (' + badRail.join(', ') + ')',
+      overlap: dockLegOverlap ? 'OVERLAP' : '0 overlaps',
+      area: wPct.toFixed(1) + '% W × ' + hPct.toFixed(1) + '% H',
+      collapse: collapseOk ? 'OK (0px)' : 'FAIL',
+      osi: osiClipOk ? 'OK' : 'CLIP',
+      forms: formsOk ? 'OK' : 'OVERFLOW'
+    });
+    ifr.remove();
+  }
+
+  document.getElementById('summary').textContent = 'SUITE_B_RESULT ' + totalPass + '/' + totalChecks + (totalPass === totalChecks ? ' ALL PASS' : ' FAILURES');
+  document.getElementById('summary').className = totalPass === totalChecks ? 'pass' : 'fail';
+  document.getElementById('table-wrap').innerHTML = '<table><thead><tr><th>Viewport / Locale / Theme</th><th>Errors</th><th>Header Clip</th><th>Tool Rail</th><th>Dock/Legend Overlap</th><th>Topology Area</th><th>Right Collapse</th><th>OSI Bar</th><th>Right Forms</th></tr></thead><tbody>' +
+    rows.map((r) => '<tr><td>' + r.combo + '</td><td>' + r.errs + '</td><td>' + r.header + '</td><td>' + r.rail + '</td><td>' + r.overlap + '</td><td>' + r.area + '</td><td>' + r.collapse + '</td><td>' + r.osi + '</td><td>' + r.forms + '</td></tr>').join('') +
+    '</tbody></table>';
+  document.getElementById('details').textContent = logs.join('\n');
+  console.log('SUITE_B_BEGIN\n' + logs.join('\n') + '\nSUITE_B_END ' + totalPass + '/' + totalChecks);
+})();
+</script>
+</body>
+</html>
